@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ModuleCardConfig } from "../constants/modules";
 import type { AgentResponse, ToolExecution, TraceBlock } from "../types/agent";
 import { sendAgentRequestWithFile } from "../services/agentApi";
@@ -11,15 +11,33 @@ import { PromptDock } from "../components/workspace/PromptDock";
 
 interface WorkspacePageProps {
   module: ModuleCardConfig;
+  initialPrompt?: string;
+  initialFile?: File | null;
+  source?: "homepage_agent" | "module_demo";
   onBack: () => void;
 }
 
-export function WorkspacePage({ module, onBack }: WorkspacePageProps) {
-  const [file, setFile] = useState<File | null>(null);
-  const [prompt, setPrompt] = useState(module.starterPrompt);
+export function WorkspacePage({
+  module,
+  initialPrompt,
+  initialFile = null,
+  source = "module_demo",
+  onBack,
+}: WorkspacePageProps) {
+  const [file, setFile] = useState<File | null>(initialFile);
+  const [prompt, setPrompt] = useState(initialPrompt ?? module.starterPrompt);
   const [loading, setLoading] = useState(false);
   const [response, setResponse] = useState<AgentResponse | null>(null);
   const [error, setError] = useState("");
+  const autoStartedRef = useRef(false);
+
+  useEffect(() => {
+    setFile(initialFile);
+    setPrompt(initialPrompt ?? module.starterPrompt);
+    setResponse(null);
+    setError("");
+    autoStartedRef.current = false;
+  }, [module, initialPrompt, initialFile]);
 
   const extractedFields = useMemo(() => {
     if (!response?.structured_output) return null;
@@ -47,9 +65,29 @@ export function WorkspacePage({ module, onBack }: WorkspacePageProps) {
     [response]
   );
 
-  async function handleRun() {
-    if (!file) {
+  useEffect(() => {
+    if (
+      source === "homepage_agent" &&
+      initialFile &&
+      initialPrompt?.trim() &&
+      !autoStartedRef.current
+    ) {
+      autoStartedRef.current = true;
+      void handleRun(initialFile, initialPrompt);
+    }
+  }, [source, initialFile, initialPrompt]);
+
+  async function handleRun(runFile?: File | null, runPrompt?: string) {
+    const activeFile = runFile ?? file;
+    const activePrompt = runPrompt ?? prompt;
+
+    if (!activeFile) {
       setError("Please upload a file before running the analysis.");
+      return;
+    }
+
+    if (!activePrompt.trim()) {
+      setError("Please enter a prompt before running the analysis.");
       return;
     }
 
@@ -59,8 +97,8 @@ export function WorkspacePage({ module, onBack }: WorkspacePageProps) {
     try {
       const result = await sendAgentRequestWithFile({
         moduleKey: module.key,
-        prompt,
-        file,
+        prompt: activePrompt,
+        file: activeFile,
         chatHistoryJson: "",
       });
       setResponse(result);
@@ -83,7 +121,9 @@ export function WorkspacePage({ module, onBack }: WorkspacePageProps) {
           </button>
 
           <div className="workspace-title-block">
-            <div className="eyebrow">Workspace</div>
+            <div className="eyebrow">
+              {source === "homepage_agent" ? "Agent Session" : "Example Workflow"}
+            </div>
             <h1>{module.title}</h1>
             <p>{module.description}</p>
           </div>
@@ -93,10 +133,14 @@ export function WorkspacePage({ module, onBack }: WorkspacePageProps) {
           {!response && !loading ? (
             <div className="welcome-panel">
               <div className="welcome-chip">{module.subtitle}</div>
-              <h2>Upload a document and start a focused review</h2>
+              <h2>
+                {source === "homepage_agent"
+                  ? "Continue with your document task inside this workspace"
+                  : "Run the example workflow, then continue with your own input"}
+              </h2>
               <p>
-                The main answer appears first. Process steps and attachment preview
-                stay collapsed until you open them.
+                The workspace keeps the focused module behavior, but you can still
+                continue with your own prompt after the first run.
               </p>
             </div>
           ) : null}
@@ -144,9 +188,13 @@ export function WorkspacePage({ module, onBack }: WorkspacePageProps) {
           file={file}
           prompt={prompt}
           loading={loading}
+          variant="workspace"
+          requireFile={true}
+          submitLabel="Run"
+          placeholder="Refine the task, ask a follow-up, or run another document check..."
           onFileChange={setFile}
           onPromptChange={setPrompt}
-          onSubmit={handleRun}
+          onSubmit={() => void handleRun()}
         />
       </div>
     </PageShell>
@@ -178,8 +226,7 @@ function buildDetailsModel(
     toolExecution?.code_label?.trim() || "Executable Code (PYTHON)";
 
   const executionText =
-    toolExecution?.code_text?.trim() ||
-    buildExecutionFallback(traceBlocks);
+    toolExecution?.code_text?.trim() || buildExecutionFallback(traceBlocks);
 
   const outputText =
     toolExecution?.result_text?.trim() ||
